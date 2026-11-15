@@ -1,0 +1,20 @@
+# 本地参考与测试目录
+/_upstream/
+/_baseline/
+/.zcode/
+
+# 测试音频与脚本生成的产物（仅根目录，避免误伤将来子目录里的配置文件）
+/*.ncm
+/*.mp3
+/*.flac
+/*.json
+/*.jpeg
+/*.jpg
+/*.png
+
+# 阶段0用于在 Python 3.13+ 上运行原版包的本地垫片
+/imghdr.py
+
+# Python
+__pycache__/
+*.pyc
