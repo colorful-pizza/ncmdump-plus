@@ -414,6 +414,46 @@ class NcmFile:
     def duration_ms(self) -> int:
         return int(self.metadata.get("duration", 0) or 0) if self.metadata else 0
 
+    # -- 溯源字段访问器（新版客户端的 ID 为字符串，旧版为整数，统一转字符串）--
+
+    @staticmethod
+    def _clean_id(value) -> str:
+        """归一化 ID：0 / 空串 / 空白都视为不存在，返回空字符串。"""
+        s = str(value).strip() if value is not None else ""
+        return "" if s in ("", "0") else s
+
+    @property
+    def music_id(self) -> str:
+        return self._clean_id(self.metadata.get("musicId")) if self.metadata else ""
+
+    @property
+    def artist_ids(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [i for i in (self._clean_id(a[1]) for a in self.metadata.get("artist", [])
+                            if a and len(a) > 1) if i]
+
+    @property
+    def mv_id(self) -> str:
+        return self._clean_id(self.metadata.get("mvId")) if self.metadata else ""
+
+    @property
+    def alias(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [str(a).strip() for a in self.metadata.get("alias", []) if str(a).strip()]
+
+    @property
+    def trans_names(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [str(a).strip() for a in self.metadata.get("transNames", []) if str(a).strip()]
+
+    @property
+    def raw_json_text(self) -> str:
+        """元数据的紧凑单行 JSON（整包存档用）。"""
+        return json.dumps(self.metadata or {}, ensure_ascii=False, separators=(",", ":"))
+
     @property
     def audio_format(self) -> str:
         """按音频魔数判定实际格式；元数据声明仅作交叉验证。"""
@@ -438,6 +478,27 @@ class NcmFile:
 # ---------------------------------------------------------------------------
 
 
+def netease_tag_values(ncm: NcmFile) -> dict:
+    """精选溯源字段（键→值，空值不出现）。多名字段用 ' / ' 连接，ID 列表用 ',' 连接。"""
+    values: dict = {}
+    if ncm.music_id:
+        values["song_id"] = ncm.music_id
+        values["song_url"] = f"https://music.163.com/song?id={ncm.music_id}"
+    if ncm.artist_ids:
+        values["artist_ids"] = ",".join(ncm.artist_ids)
+    if ncm.album_id:
+        values["album_id"] = str(ncm.album_id)
+    if ncm.mv_id:
+        values["mv_id"] = ncm.mv_id
+    if ncm.album_pic_url:
+        values["album_pic"] = ncm.album_pic_url
+    if ncm.alias:
+        values["alias"] = " / ".join(ncm.alias)
+    if ncm.trans_names:
+        values["trans_names"] = " / ".join(ncm.trans_names)
+    return values
+
+
 def write_tags(path: Path, ncm: NcmFile, cover_data: Optional[bytes], release_date: str = "") -> None:
     """把标题/歌手/专辑/封面/发行时间写入音频文件，失败时抛出异常。"""
     if path.suffix.lower() == ".mp3":
@@ -447,7 +508,8 @@ def write_tags(path: Path, ncm: NcmFile, cover_data: Optional[bytes], release_da
 
 
 def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str) -> None:
-    from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TPE2, TDRC, Encoding, PictureType
+    from mutagen.id3 import (APIC, GEOB, ID3, TALB, TIT2, TIT3, TPE1, TPE2, TXXX,
+                             TDRC, WXXX, Encoding, PictureType)
 
     try:
         tags = ID3(path)
@@ -469,6 +531,35 @@ def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_da
         mime = image_mime(cover)
         tags.delall("APIC")
         tags.add(APIC(type=PictureType.COVER_FRONT, mime=mime, desc="Cover", data=cover))
+
+    # 网易云溯源与存档标签（元数据缺失时整体跳过）
+    if ncm.metadata:
+        nv = netease_tag_values(ncm)
+
+        def _set_txxx(desc: str, value: str) -> None:
+            _set(f"TXXX:{desc}", TXXX(encoding=Encoding.UTF8, desc=desc, text=[value]))
+
+        if "song_id" in nv:
+            _set_txxx("NetEase Song Id", nv["song_id"])
+            _set("WXXX:NetEase Song Page",
+                 WXXX(encoding=Encoding.UTF8, url=nv["song_url"], desc="NetEase Song Page"))
+        if "artist_ids" in nv:
+            _set_txxx("NetEase Artist Ids", nv["artist_ids"])
+        if "album_id" in nv:
+            _set_txxx("NetEase Album Id", nv["album_id"])
+        if "mv_id" in nv:
+            _set_txxx("NetEase MV Id", nv["mv_id"])
+        if "album_pic" in nv:
+            _set_txxx("NetEase Album Pic", nv["album_pic"])
+        if "alias" in nv:
+            _set_txxx("NetEase Alias", nv["alias"])
+        if "trans_names" in nv:
+            _set_txxx("NetEase Trans Names", nv["trans_names"])
+            _set("TIT3", TIT3(encoding=Encoding.UTF8, text=[nv["trans_names"]]))
+        _set("GEOB:NetEase raw metadata",
+             GEOB(encoding=Encoding.UTF8, mime="application/json", filename="metadata.json",
+                  desc="NetEase raw metadata", data=ncm.raw_json_text.encode("utf-8")))
+
     tags.save(path)
 
 
@@ -495,6 +586,25 @@ def _write_tags_flac(path: Path, ncm: NcmFile, cover: Optional[bytes], release_d
         pic.width, pic.height = size if size else (0, 0)
         pic.depth = 24
         audio.add_picture(pic)
+
+    # 网易云溯源与存档标签（Vorbis 评论允许任意自定义键，元数据缺失时整体跳过）
+    if ncm.metadata:
+        nv = netease_tag_values(ncm)
+        vorbis_keys = {
+            "song_id": "NETEASE_SONGID",
+            "song_url": "NETEASE_SONGURL",
+            "artist_ids": "NETEASE_ARTISTIDS",
+            "album_id": "NETEASE_ALBUMID",
+            "mv_id": "NETEASE_MVID",
+            "album_pic": "NETEASE_ALBUMPIC",
+            "alias": "NETEASE_ALIAS",
+            "trans_names": "NETEASE_TRANSNAMES",
+        }
+        for key, vorbis_key in vorbis_keys.items():
+            if key in nv:
+                audio[vorbis_key] = nv[key]
+        audio["NETEASE_METADATA"] = ncm.raw_json_text
+
     audio.save()
 
 
@@ -779,6 +889,19 @@ def process_file(source: Path, args, state: dict) -> Optional[Path]:
             print(f"    封面已导出：{cover_path.name}")
         except OSError as e:
             print(f"    [警告] 导出封面失败：{e}")
+
+    # 溯源标签汇总
+    if ncm.metadata:
+        nv = netease_tag_values(ncm)
+        trace_bits = [f"{label}={nv[key]}"
+                      for key, label in (("song_id", "songId"), ("album_id", "albumId"),
+                                         ("mv_id", "mvId")) if key in nv]
+        extras = [name for key, name in (("alias", "别名"), ("trans_names", "翻译名")) if key in nv]
+        trace = "溯源标签：" + (" ".join(trace_bits) if trace_bits else "无可用ID")
+        if extras:
+            trace += "（含" + "/".join(extras) + "）"
+        trace += "，整包JSON已存档"
+        print(f"    {trace}")
 
     br = f"{ncm.bitrate // 1000} kbps" if ncm.bitrate else "未知码率"
     dur = format_duration(ncm.duration_ms)

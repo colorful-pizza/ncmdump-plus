@@ -11,6 +11,7 @@
 - **高清封面优选**：优先从网易云 CDN 拉取元数据中的 `albumPic` 网络封面，与 NCM 内嵌封面**按分辨率比较**，仅当网络封面分辨率更高时才使用网络封面，否则保留内嵌封面
 - **专辑发行时间**：通过 `albumId` 从网易云官方接口抓取专辑发行日期，写入音频标签（MP3 写入 TDRC / FLAC 写入 DATE），如《认了吧》→ `2007-04-24`
 - **标签补全**：标题 / 歌手 / 专辑 / 专辑歌手 / 封面
+- **溯源与存档标签**：把网易云的 ID、链接、别名、翻译名等写入自定义标签，可随时追溯到原曲/歌手/专辑/MV；完整原始元数据 JSON 也存档进标签（见下表）
 - **单文件即用**：整个工具只有一个 `ncmdump_plus.py`，仅依赖 `mutagen` 一个第三方库（AES 解密为内置纯 Python 实现，无需 pycryptodome）
 - **健壮的报错处理**：格式不对、文件损坏、元数据缺失、网络失败等均逐文件报错并继续批处理；封面抓取失败回退内嵌封面，发行时间抓取失败留空，不影响出片
 
@@ -54,6 +55,24 @@ python ncmdump_plus.py [文件/文件夹 ...] [选项]
 ```bash
 pip install mutagen
 ```
+
+## 写入的网易云溯源标签
+
+除了标题/歌手/专辑/日期/封面等标准标签外，还会写入以下自定义标签（带统一命名前缀，不与任何标准标签冲突；某项无值时跳过）：
+
+| 内容 | MP3 (ID3) | FLAC (Vorbis) | 值示例 |
+| --- | --- | --- | --- |
+| 歌曲 ID | TXXX `NetEase Song Id` | `NETEASE_SONGID` | `65549` |
+| 歌曲页链接 | WXXX `NetEase Song Page` | `NETEASE_SONGURL` | `https://music.163.com/song?id=65549` |
+| 歌手 ID | TXXX `NetEase Artist Ids` | `NETEASE_ARTISTIDS` | `2116`（多歌手逗号连接） |
+| 专辑 ID | TXXX `NetEase Album Id` | `NETEASE_ALBUMID` | `6434` |
+| MV ID | TXXX `NetEase MV Id` | `NETEASE_MVID` | 无 MV 时不写 |
+| 封面原始 URL | TXXX `NetEase Album Pic` | `NETEASE_ALBUMPIC` | `https://p4.music.126.net/...` |
+| 别名（alias） | TXXX `NetEase Alias` | `NETEASE_ALIAS` | 多值 ` / ` 连接 |
+| 翻译名（transNames） | TIT3 副标题 + TXXX `NetEase Trans Names` | `NETEASE_TRANSNAMES` | 多值 ` / ` 连接 |
+| 完整元数据存档 | GEOB `NetEase raw metadata` | `NETEASE_METADATA` | 单行紧凑 JSON |
+
+> 说明：`musicName`/`album`/`bitrate`/`duration`/`format` 不重复写入——它们已经在标准标签里，或可直接从音频文件本身测出；`albumPicDocId` 包含在 `albumPic` 的 URL 中。整包 JSON 存档用于无损保留其余字段（如 `mp3DocId`、`flag`、`fee`、`volumeDelta` 等）。
 
 ## Roadmap
 
