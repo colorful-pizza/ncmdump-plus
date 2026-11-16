@@ -11,7 +11,7 @@
 - **高清封面优选**：优先从网易云 CDN 拉取元数据中的 `albumPic` 网络封面，与 NCM 内嵌封面**按分辨率比较**，仅当网络封面分辨率更高时才使用网络封面，否则保留内嵌封面
 - **专辑发行时间**：通过 `albumId` 从网易云官方接口抓取专辑发行日期，写入音频标签（MP3 写入 TDRC / FLAC 写入 DATE），如《认了吧》→ `2007-04-24`
 - **标签补全**：标题 / 歌手 / 专辑 / 专辑歌手 / 封面
-- **溯源与存档标签**：把网易云的 ID、链接、别名、翻译名等写入自定义标签，可随时追溯到原曲/歌手/专辑/MV；完整原始元数据 JSON 也存档进标签（见下表）
+- **溯源与存档标签**：把网易云的 ID、链接、别名、翻译名等写入自定义标签，可随时追溯到原曲/歌手/专辑/MV；完整原始元数据 JSON 可选存档进标签（`--embed-metadata` 开启，见下表）
 - **单文件即用**：整个工具只有一个 `ncmdump_plus.py`，仅依赖 `mutagen` 一个第三方库（AES 解密为内置纯 Python 实现，无需 pycryptodome）
 - **健壮的报错处理**：格式不对、文件损坏、元数据缺失、网络失败等均逐文件报错并继续批处理；封面抓取失败回退内嵌封面，发行时间抓取失败留空，不影响出片
 
@@ -31,6 +31,7 @@ python ncmdump_plus.py [文件/文件夹 ...] [选项]
 | --- | --- |
 | `files` | 要解密的 `.ncm` 文件或文件夹（可多个；省略时处理脚本所在目录） |
 | `--dump-metadata` | 同时导出元数据 JSON 文件 |
+| `--embed-metadata` | 把完整元数据 JSON 存档嵌入音频标签（默认不写入） |
 | `--dump-cover` | 同时导出封面图片文件 |
 | `-y, --yes` | 输出文件重名时直接覆盖，不询问 |
 | `--no-pause` | 结束后不等待回车（供脚本调用） |
@@ -70,9 +71,9 @@ pip install mutagen
 | 封面原始 URL | TXXX `NetEase Album Pic` | `NETEASE_ALBUMPIC` | `https://p4.music.126.net/...` |
 | 别名（alias） | TXXX `NetEase Alias` | `NETEASE_ALIAS` | 多值 ` / ` 连接 |
 | 翻译名（transNames） | TIT3 副标题 + TXXX `NetEase Trans Names` | `NETEASE_TRANSNAMES` | 多值 ` / ` 连接 |
-| 完整元数据存档 | GEOB `NetEase raw metadata` | `NETEASE_METADATA` | 单行紧凑 JSON |
+| 完整元数据存档 | GEOB `NetEase raw metadata` | `NETEASE_METADATA` | 单行紧凑 JSON；**默认不写，需 `--embed-metadata`** |
 
-> 说明：`musicName`/`album`/`bitrate`/`duration`/`format` 不重复写入——它们已经在标准标签里，或可直接从音频文件本身测出；`albumPicDocId` 包含在 `albumPic` 的 URL 中。整包 JSON 存档用于无损保留其余字段（如 `mp3DocId`、`fee`、`volumeDelta`、`privilege` 等）。
+> 说明：`musicName`/`album`/`bitrate`/`duration`/`format` 不重复写入——它们已经在标准标签里，或可直接从音频文件本身测出；`albumPicDocId` 包含在 `albumPic` 的 URL 中。整包 JSON 存档（`--embed-metadata`）用于无损保留其余字段（如 `mp3DocId`、`fee`、`volumeDelta`、`privilege` 等）。
 
 ## 附：NCM 元数据字段解析笔记
 

@@ -499,15 +499,21 @@ def netease_tag_values(ncm: NcmFile) -> dict:
     return values
 
 
-def write_tags(path: Path, ncm: NcmFile, cover_data: Optional[bytes], release_date: str = "") -> None:
-    """把标题/歌手/专辑/封面/发行时间写入音频文件，失败时抛出异常。"""
+def write_tags(path: Path, ncm: NcmFile, cover_data: Optional[bytes], release_date: str = "",
+               embed_metadata: bool = False) -> None:
+    """把标题/歌手/专辑/封面/发行时间写入音频文件，失败时抛出异常。
+
+    embed_metadata 为 True 时，额外把完整元数据 JSON 存档嵌入标签
+    （MP3: GEOB 帧 / FLAC: NETEASE_METADATA 键），默认不写入。
+    """
     if path.suffix.lower() == ".mp3":
-        _write_tags_mp3(path, ncm, cover_data, release_date)
+        _write_tags_mp3(path, ncm, cover_data, release_date, embed_metadata)
     else:
-        _write_tags_flac(path, ncm, cover_data, release_date)
+        _write_tags_flac(path, ncm, cover_data, release_date, embed_metadata)
 
 
-def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str) -> None:
+def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str,
+                    embed_metadata: bool = False) -> None:
     from mutagen.id3 import (APIC, GEOB, ID3, TALB, TIT2, TIT3, TPE1, TPE2, TXXX,
                              TDRC, WXXX, Encoding, PictureType)
 
@@ -556,14 +562,16 @@ def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_da
         if "trans_names" in nv:
             _set_txxx("NetEase Trans Names", nv["trans_names"])
             _set("TIT3", TIT3(encoding=Encoding.UTF8, text=[nv["trans_names"]]))
-        _set("GEOB:NetEase raw metadata",
-             GEOB(encoding=Encoding.UTF8, mime="application/json", filename="metadata.json",
-                  desc="NetEase raw metadata", data=ncm.raw_json_text.encode("utf-8")))
+        if embed_metadata:
+            _set("GEOB:NetEase raw metadata",
+                 GEOB(encoding=Encoding.UTF8, mime="application/json", filename="metadata.json",
+                      desc="NetEase raw metadata", data=ncm.raw_json_text.encode("utf-8")))
 
     tags.save(path)
 
 
-def _write_tags_flac(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str) -> None:
+def _write_tags_flac(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str,
+                     embed_metadata: bool = False) -> None:
     from mutagen.flac import FLAC, Picture
     from mutagen.id3 import PictureType
 
@@ -603,7 +611,8 @@ def _write_tags_flac(path: Path, ncm: NcmFile, cover: Optional[bytes], release_d
         for key, vorbis_key in vorbis_keys.items():
             if key in nv:
                 audio[vorbis_key] = nv[key]
-        audio["NETEASE_METADATA"] = ncm.raw_json_text
+        if embed_metadata:
+            audio["NETEASE_METADATA"] = ncm.raw_json_text
 
     audio.save()
 
@@ -865,7 +874,7 @@ def process_file(source: Path, args, state: dict) -> Optional[Path]:
 
     # 写标签（失败不丢弃音频，仅警告）
     try:
-        write_tags(output, ncm, cover, release_date)
+        write_tags(output, ncm, cover, release_date, args.embed_metadata)
         tags_note = "标签已写入"
     except Exception as e:
         print(f"    [警告] 写入标签失败（音频本身已保存）：{type(e).__name__}: {e}")
@@ -900,7 +909,8 @@ def process_file(source: Path, args, state: dict) -> Optional[Path]:
         trace = "溯源标签：" + (" ".join(trace_bits) if trace_bits else "无可用ID")
         if extras:
             trace += "（含" + "/".join(extras) + "）"
-        trace += "，整包JSON已存档"
+        if args.embed_metadata:
+            trace += "，整包JSON已嵌入标签"
         print(f"    {trace}")
 
     br = f"{ncm.bitrate // 1000} kbps" if ncm.bitrate else "未知码率"
@@ -946,6 +956,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("files", nargs="*", help="要解密的 .ncm 文件或文件夹（可多个）")
     parser.add_argument("--dump-metadata", action="store_true", help="同时导出元数据 JSON 文件")
+    parser.add_argument("--embed-metadata", action="store_true", help="把完整元数据 JSON 存档嵌入音频标签（MP3: GEOB / FLAC: NETEASE_METADATA），默认不写入")
     parser.add_argument("--dump-cover", action="store_true", help="同时导出封面图片文件")
     parser.add_argument("-y", "--yes", action="store_true", help="输出文件重名时直接覆盖，不询问")
     parser.add_argument("--no-pause", action="store_true", help="结束时不要等待回车（供脚本调用）")
