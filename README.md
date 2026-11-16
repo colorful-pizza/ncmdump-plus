@@ -72,7 +72,47 @@ pip install mutagen
 | 翻译名（transNames） | TIT3 副标题 + TXXX `NetEase Trans Names` | `NETEASE_TRANSNAMES` | 多值 ` / ` 连接 |
 | 完整元数据存档 | GEOB `NetEase raw metadata` | `NETEASE_METADATA` | 单行紧凑 JSON |
 
-> 说明：`musicName`/`album`/`bitrate`/`duration`/`format` 不重复写入——它们已经在标准标签里，或可直接从音频文件本身测出；`albumPicDocId` 包含在 `albumPic` 的 URL 中。整包 JSON 存档用于无损保留其余字段（如 `mp3DocId`、`flag`、`fee`、`volumeDelta` 等）。
+> 说明：`musicName`/`album`/`bitrate`/`duration`/`format` 不重复写入——它们已经在标准标签里，或可直接从音频文件本身测出；`albumPicDocId` 包含在 `albumPic` 的 URL 中。整包 JSON 存档用于无损保留其余字段（如 `mp3DocId`、`fee`、`volumeDelta`、`privilege` 等）。
+
+## 附：NCM 元数据字段解析笔记
+
+对新版客户端导出的元数据中部分字段的实测与考证（不写入专用标签，仅随整包 JSON 存档）：
+
+### `fee` —— 付费类型（位标志，可按位组合）
+
+| 值 | 含义 |
+| --- | --- |
+| 0 | 免费歌曲 |
+| 1 | VIP 歌曲（非 VIP 只能试听） |
+| 4 | 需购买数字专辑 |
+| 8 | 非会员可免费听低音质 |
+
+来源为社区逆向共识（[NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)），非官方文档。
+
+### `volumeDelta` —— 响度均衡补偿量（dB）
+
+服务端按 EBU R128 / LUFS 标准测量歌曲综合响度后，算出的播放衰减量：**客户端开启"音量均衡"时按此值调整音量，使所有歌曲趋近统一的基准响度**。负值 = 衰减（歌曲比基准响），正值 = 增益。
+
+本项目实测（ffmpeg `loudnorm` EBU R128 综合响度）验证了基准值：
+
+| 歌曲 | 实测综合响度 | volumeDelta | 相加结果 |
+| --- | --- | --- | --- |
+| 恋のうた | -9.8 LUFS | -8.1963 | ≈ **-18.0 LUFS** |
+| かたおもい | -10.6 LUFS | -7.4376 | ≈ **-18.0 LUFS** |
+
+即**网易云的响度均衡基准为 -18 LUFS**（比 Spotify / YouTube 的 -14 LUFS 更安静）。类似 YouTube 数据统计中的 "Normalized: xx%"。
+
+### `privilege.flag` —— 权限位标志（内部字段）
+
+旧版客户端为顶层 `flag`，新版移入 `privilege.flag`。本项目 4 个测试样例的观测值：
+
+| 歌曲 | flag | 置位 |
+| --- | --- | --- |
+| 陈奕迅《月球上的人》(旧版 JSON) | 4 | bit2 |
+| Porter Robinson《Russian Roulette》(旧版 JSON) | 261 | bit0, bit2, bit8 |
+| 《恋のうた》《かたおもい》(新版 JSON) | 3637508 | bit2, bit8, bit15, bit16, bit17, bit18, bit20, bit21 |
+
+社区仅有非权威解读：bit2 ≈ 可播放、bit8 ≈ 会员曲相关（与样例 `fee=1` 吻合），其余位含义未知。如需权威解读建议查阅 [NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi) 的 `check_music.js` 等源码。
 
 ## Roadmap
 
