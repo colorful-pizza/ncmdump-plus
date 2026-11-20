@@ -25,7 +25,7 @@ from typing import List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # ---------------------------------------------------------------------------
 # 控制台输出
@@ -263,7 +263,101 @@ class MetadataError(NCMError):
     pass
 
 
-class NcmFile:
+def parse_music_payload(decoded: bytes) -> Optional[dict]:
+    """AES 解密后的 "music:{json}" 载荷 → 元数据 dict。
+
+    NCM 元数据段与 163 key 共用（同加密体系）。dj 类型取 mainMusic。
+    """
+    sep = decoded.find(b":")
+    if sep < 0:
+        raise MetadataError("元数据结构异常（缺少类型分隔符）")
+    kind = decoded[:sep].decode("ascii", "replace")
+    try:
+        data = json.loads(decoded[sep + 1:].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise MetadataError(f"元数据 JSON 解析失败：{e}")
+    if kind == "dj":
+        data = data.get("mainMusic") or {}
+    elif kind != "music":
+        raise MetadataError(f"未知的元数据类型：{kind!r}")
+    return data if isinstance(data, dict) else None
+
+
+class _MusicMetadataMixin:
+    """网易云歌曲元数据访问器（NCM 解密与 163 key 增强共用）。"""
+
+    metadata: Optional[dict] = None
+
+    @staticmethod
+    def _clean_id(value) -> str:
+        """归一化 ID：0 / 空串 / 空白都视为不存在，返回空字符串。"""
+        s = str(value).strip() if value is not None else ""
+        return "" if s in ("", "0") else s
+
+    @property
+    def music_name(self) -> str:
+        return str(self.metadata.get("musicName", "")).strip() if self.metadata else ""
+
+    @property
+    def artists(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [str(a[0]) for a in self.metadata.get("artist", []) if a]
+
+    @property
+    def album(self) -> str:
+        return str(self.metadata.get("album", "")).strip() if self.metadata else ""
+
+    @property
+    def album_id(self) -> int:
+        return int(self.metadata.get("albumId", 0) or 0) if self.metadata else 0
+
+    @property
+    def album_pic_url(self) -> str:
+        return str(self.metadata.get("albumPic", "")).strip() if self.metadata else ""
+
+    @property
+    def bitrate(self) -> int:
+        return int(self.metadata.get("bitrate", 0) or 0) if self.metadata else 0
+
+    @property
+    def duration_ms(self) -> int:
+        return int(self.metadata.get("duration", 0) or 0) if self.metadata else 0
+
+    @property
+    def music_id(self) -> str:
+        return self._clean_id(self.metadata.get("musicId")) if self.metadata else ""
+
+    @property
+    def artist_ids(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [i for i in (self._clean_id(a[1]) for a in self.metadata.get("artist", [])
+                            if a and len(a) > 1) if i]
+
+    @property
+    def mv_id(self) -> str:
+        return self._clean_id(self.metadata.get("mvId")) if self.metadata else ""
+
+    @property
+    def alias(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [str(a).strip() for a in self.metadata.get("alias", []) if str(a).strip()]
+
+    @property
+    def trans_names(self) -> List[str]:
+        if not self.metadata:
+            return []
+        return [str(a).strip() for a in self.metadata.get("transNames", []) if str(a).strip()]
+
+    @property
+    def raw_json_text(self) -> str:
+        """元数据的紧凑单行 JSON（整包存档用）。"""
+        return json.dumps(self.metadata or {}, ensure_ascii=False, separators=(",", ":"))
+
+
+class NcmFile(_MusicMetadataMixin):
     """解析并解密一个 .ncm 文件。"""
 
     MAGIC = b"CTENFDAM"
@@ -346,19 +440,7 @@ class NcmFile:
         except (ValueError, binascii.Error) as e:
             raise MetadataError(f"元数据解密失败：{e}")
 
-        sep = buf.find(b":")
-        if sep < 0:
-            raise MetadataError("元数据结构异常（缺少类型分隔符）")
-        kind = buf[:sep].decode("ascii", "replace")
-        try:
-            data = json.loads(buf[sep + 1:].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            raise MetadataError(f"元数据 JSON 解析失败：{e}")
-        if kind == "dj":
-            data = data.get("mainMusic") or {}
-        elif kind != "music":
-            raise MetadataError(f"未知的元数据类型：{kind!r}")
-        self.metadata = data if isinstance(data, dict) else None
+        self.metadata = parse_music_payload(buf)
 
     def _decrypt_audio(self) -> None:
         # 与原版相同的 RC4 KSA
@@ -382,78 +464,6 @@ class NcmFile:
         plain = int.from_bytes(enc, "little") ^ int.from_bytes(keystream, "little")
         self.audio_data = plain.to_bytes(n, "little")
 
-    # -- 元数据访问 ---------------------------------------------------------
-
-    @property
-    def music_name(self) -> str:
-        return str(self.metadata.get("musicName", "")).strip() if self.metadata else ""
-
-    @property
-    def artists(self) -> List[str]:
-        if not self.metadata:
-            return []
-        return [str(a[0]) for a in self.metadata.get("artist", []) if a]
-
-    @property
-    def album(self) -> str:
-        return str(self.metadata.get("album", "")).strip() if self.metadata else ""
-
-    @property
-    def album_id(self) -> int:
-        return int(self.metadata.get("albumId", 0) or 0) if self.metadata else 0
-
-    @property
-    def album_pic_url(self) -> str:
-        return str(self.metadata.get("albumPic", "")).strip() if self.metadata else ""
-
-    @property
-    def bitrate(self) -> int:
-        return int(self.metadata.get("bitrate", 0) or 0) if self.metadata else 0
-
-    @property
-    def duration_ms(self) -> int:
-        return int(self.metadata.get("duration", 0) or 0) if self.metadata else 0
-
-    # -- 溯源字段访问器（新版客户端的 ID 为字符串，旧版为整数，统一转字符串）--
-
-    @staticmethod
-    def _clean_id(value) -> str:
-        """归一化 ID：0 / 空串 / 空白都视为不存在，返回空字符串。"""
-        s = str(value).strip() if value is not None else ""
-        return "" if s in ("", "0") else s
-
-    @property
-    def music_id(self) -> str:
-        return self._clean_id(self.metadata.get("musicId")) if self.metadata else ""
-
-    @property
-    def artist_ids(self) -> List[str]:
-        if not self.metadata:
-            return []
-        return [i for i in (self._clean_id(a[1]) for a in self.metadata.get("artist", [])
-                            if a and len(a) > 1) if i]
-
-    @property
-    def mv_id(self) -> str:
-        return self._clean_id(self.metadata.get("mvId")) if self.metadata else ""
-
-    @property
-    def alias(self) -> List[str]:
-        if not self.metadata:
-            return []
-        return [str(a).strip() for a in self.metadata.get("alias", []) if str(a).strip()]
-
-    @property
-    def trans_names(self) -> List[str]:
-        if not self.metadata:
-            return []
-        return [str(a).strip() for a in self.metadata.get("transNames", []) if str(a).strip()]
-
-    @property
-    def raw_json_text(self) -> str:
-        """元数据的紧凑单行 JSON（整包存档用）。"""
-        return json.dumps(self.metadata or {}, ensure_ascii=False, separators=(",", ":"))
-
     @property
     def audio_format(self) -> str:
         """按音频魔数判定实际格式；元数据声明仅作交叉验证。"""
@@ -471,6 +481,87 @@ class NcmFile:
         if declared and declared != fmt:
             print(f"    [提示] 元数据声明格式为 {declared}，实际检测为 {fmt}，以实际为准")
         return fmt
+
+
+# ---------------------------------------------------------------------------
+# 163 key 增强（网易云客户端直接下载的 mp3/flac 彩蛋）
+#
+# 网易云下载的音乐虽已解密，但标签里内嵌 "163 key(Don't modify):..." 加密元数据，
+# 加密体系与 NCM 元数据段完全相同（同一 AES 密钥）。本模块提取并解密它，
+# 然后原地补全标签——音频数据一个字节都不动。
+# ---------------------------------------------------------------------------
+
+_163_KEY_PREFIX = NcmFile.META_PREFIX.decode("ascii")
+
+
+class No163Key(NCMError):
+    """未在音频标签中找到可解密的 163 key 元数据。"""
+
+
+def _decrypt_163_key_text(text: str) -> dict:
+    """解密一条 "163 key(Don't modify):..." 文本，返回元数据 dict；失败抛异常。"""
+    payload = text.split(_163_KEY_PREFIX, 1)[1].strip()
+    decoded = base64.b64decode(payload, validate=True)
+    plain = AES128ECB(NcmFile.AES_KEY_META).decrypt(decoded)
+    plain = AES128ECB.pkcs7_unpad(plain)
+    return parse_music_payload(plain)
+
+
+class EnrichedFile(_MusicMetadataMixin):
+    """已解密的网易云下载音乐（内嵌 163 key），用于原地标签增强。"""
+
+    def __init__(self, path) -> None:
+        self.path = Path(path)
+        self.metadata: Optional[dict] = None
+        self.has_metadata = False
+        self.cover_data = self._extract_embedded_cover()
+        self._extract_metadata()
+
+    def _extract_embedded_cover(self) -> Optional[bytes]:
+        """读取文件现有的内嵌封面（增强时与网络封面做分辨率比较用）。"""
+        try:
+            if self.path.suffix.lower() == ".mp3":
+                from mutagen.id3 import ID3
+                frames = ID3(self.path).getall("APIC")
+                return frames[0].data if frames else None
+            if self.path.suffix.lower() == ".flac":
+                from mutagen.flac import FLAC
+                pics = FLAC(self.path).pictures
+                return pics[0].data if pics else None
+        except Exception:
+            pass
+        return None
+
+    def _extract_metadata(self) -> None:
+        """从标签中收集所有文本，逐个尝试解密 163 key，取第一个成功的。"""
+        suffix = self.path.suffix.lower()
+        texts: List[str] = []
+        try:
+            if suffix == ".mp3":
+                from mutagen.id3 import ID3
+                tags = ID3(self.path)
+                texts = [str(tags[k]) for k in tags.keys()]
+            elif suffix == ".flac":
+                from mutagen.flac import FLAC
+                audio = FLAC(self.path)
+                texts = [v for k in audio.keys() for v in audio[k]]
+            else:
+                raise No163Key(f"不支持的音频格式：{suffix}")
+        except NCMError:
+            raise
+        except Exception as e:
+            raise NCMError(f"读取音频标签失败：{e}")
+
+        for text in texts:
+            if _163_KEY_PREFIX not in text:
+                continue
+            try:
+                self.metadata = _decrypt_163_key_text(text)
+            except Exception:
+                continue  # 截断/损坏的 key（网易云常写双份，取能解的那份）
+            self.has_metadata = True
+            return
+        raise No163Key("未找到可解密的 163 key 元数据")
 
 
 # ---------------------------------------------------------------------------
@@ -497,6 +588,23 @@ def netease_tag_values(ncm: NcmFile) -> dict:
     if ncm.trans_names:
         values["trans_names"] = " / ".join(ncm.trans_names)
     return values
+
+
+def print_trace_line(ncm, args) -> None:
+    """打印溯源标签汇总行（NCM 解密与增强模式共用）。"""
+    if not ncm.metadata:
+        return
+    nv = netease_tag_values(ncm)
+    trace_bits = [f"{label}={nv[key]}"
+                  for key, label in (("song_id", "songId"), ("album_id", "albumId"),
+                                     ("mv_id", "mvId")) if key in nv]
+    extras = [name for key, name in (("alias", "别名"), ("trans_names", "翻译名")) if key in nv]
+    trace = "溯源标签：" + (" ".join(trace_bits) if trace_bits else "无可用ID")
+    if extras:
+        trace += "（含" + "/".join(extras) + "）"
+    if args.embed_metadata:
+        trace += "，整包JSON已嵌入标签"
+    print(f"    {trace}")
 
 
 def write_tags(path: Path, ncm: NcmFile, cover_data: Optional[bytes], release_date: str = "",
@@ -567,7 +675,18 @@ def _write_tags_mp3(path: Path, ncm: NcmFile, cover: Optional[bytes], release_da
                  GEOB(encoding=Encoding.UTF8, mime="application/json", filename="metadata.json",
                       desc="NetEase raw metadata", data=ncm.raw_json_text.encode("utf-8")))
 
-    tags.save(path)
+    # 文件尾部若带有 ID3v1 尾签（网易云下载文件常见），mutagen 默认会用 Latin-1
+    # 重写它（中文变 '?'）。这里原样保留：保存时移除，再把原字节写回去。
+    tail = None
+    try:
+        tail = path.read_bytes()[-128:]
+    except OSError:
+        tail = None
+    keep_v1 = bool(tail) and tail[:3] == b"TAG"
+    tags.save(path, v1=0)
+    if keep_v1:
+        with open(path, "ab") as f:
+            f.write(tail)
 
 
 def _write_tags_flac(path: Path, ncm: NcmFile, cover: Optional[bytes], release_date: str,
@@ -815,7 +934,10 @@ def process_file(source: Path, args, state: dict) -> Optional[Path]:
     print(f"\n[{idx}/{total}] {source.name}")
 
     if source.suffix.lower() != ".ncm":
-        print(f"    [错误] 不是 .ncm 文件，已跳过（拖入的应是网易云音乐下载的 NCM 文件）")
+        # 非 NCM：尝试 163 key 增强（网易云客户端直接下载的 mp3/flac 彩蛋）
+        if source.suffix.lower() in (".mp3", ".flac"):
+            return process_enrich(source, args, state)
+        print("    [错误] 不是 .ncm 文件，已跳过（拖入的应是网易云音乐下载的 NCM 文件）")
         state["failed"].append((source.name, "格式不对（不是 .ncm 文件）"))
         return None
 
@@ -900,24 +1022,74 @@ def process_file(source: Path, args, state: dict) -> Optional[Path]:
             print(f"    [警告] 导出封面失败：{e}")
 
     # 溯源标签汇总
-    if ncm.metadata:
-        nv = netease_tag_values(ncm)
-        trace_bits = [f"{label}={nv[key]}"
-                      for key, label in (("song_id", "songId"), ("album_id", "albumId"),
-                                         ("mv_id", "mvId")) if key in nv]
-        extras = [name for key, name in (("alias", "别名"), ("trans_names", "翻译名")) if key in nv]
-        trace = "溯源标签：" + (" ".join(trace_bits) if trace_bits else "无可用ID")
-        if extras:
-            trace += "（含" + "/".join(extras) + "）"
-        if args.embed_metadata:
-            trace += "，整包JSON已嵌入标签"
-        print(f"    {trace}")
+    print_trace_line(ncm, args)
 
     br = f"{ncm.bitrate // 1000} kbps" if ncm.bitrate else "未知码率"
     dur = format_duration(ncm.duration_ms)
     print(f"    [成功] {output.name}（{output.suffix[1:].upper()} {br}，时长 {dur}，{tags_note}）")
     state["succeeded"].append(source.name)
     return output
+
+
+def process_enrich(source: Path, args, state: dict) -> Optional[Path]:
+    """增强模式：从已解密音乐的内嵌 163 key 提取元数据，原地补全标签。
+
+    音频数据不改动，文件名不变。
+    """
+    try:
+        emf = EnrichedFile(source)
+    except No163Key:
+        print("    [错误] 不是 .ncm 文件，也未找到可解密的 163 key 元数据（普通音频不做增强）")
+        state["failed"].append((source.name, "无 163 key 元数据"))
+        return None
+    except Exception as e:
+        print(f"    [错误] 读取音频标签失败：{type(e).__name__}: {e}")
+        state["failed"].append((source.name, f"读取标签失败 {type(e).__name__}"))
+        return None
+
+    print("    [增强] 检测到网易云 163 key 元数据，原地补全标签（音频数据不会改动）")
+
+    cover = select_cover(emf)
+
+    release_date = ""
+    if emf.album_id:
+        print(f"    正在获取专辑发行时间（albumId={emf.album_id}）...")
+        release_date = fetch_release_date(emf.album_id)
+    else:
+        print("    [提示] 元数据中没有 albumId，发行时间留空")
+
+    try:
+        write_tags(source, emf, cover, release_date, args.embed_metadata)
+        tags_note = "标签已原地补全"
+    except Exception as e:
+        print(f"    [警告] 写入标签失败（音频本身未改动）：{type(e).__name__}: {e}")
+        tags_note = "标签写入失败"
+
+    if args.dump_metadata:
+        try:
+            meta_path = source.with_suffix(".json")
+            meta_path.write_text(
+                json.dumps(emf.metadata, ensure_ascii=False, indent=4), "utf8")
+            print(f"    元数据已导出：{meta_path.name}")
+        except OSError as e:
+            print(f"    [警告] 导出元数据失败：{e}")
+
+    if args.dump_cover and cover:
+        try:
+            kind = image_type(cover) or "img"
+            cover_path = source.with_suffix(f".{kind}")
+            cover_path.write_bytes(cover)
+            print(f"    封面已导出：{cover_path.name}")
+        except OSError as e:
+            print(f"    [警告] 导出封面失败：{e}")
+
+    print_trace_line(emf, args)
+
+    br = f"{emf.bitrate // 1000} kbps" if emf.bitrate else "未知码率"
+    dur = format_duration(emf.duration_ms)
+    print(f"    [成功] {source.name}（{br}，时长 {dur}，{tags_note}）")
+    state["succeeded"].append(source.name)
+    return source
 
 
 # ---------------------------------------------------------------------------
